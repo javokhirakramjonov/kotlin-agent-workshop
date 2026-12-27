@@ -1,29 +1,29 @@
-# Step 4 — The agent loop
+# Step 5 — Second tool, multi-call reasoning
 
 ## The idea
-This loop turns "a model that can request tools" into an actual agent: call the
-model → if it asked for tools, run them and append each result as a `tool`
-message → call the model *again* with those results in history → repeat until it
-replies with plain text. We cap it at **10 rounds** so a confused model can't
-spin forever. The key idea: **the model is the planner** — we never decide when
-it's done, we just keep looping until it stops asking for tools.
+With two tools and today's date in a system message, the model can plan a
+multi-step investigation on its own. We don't tell it *how* to answer "why did
+sales drop" — it decides to pull both months' totals and both months' category
+breakdowns, compare them, and find the cause. Each loop round may contain
+several tool calls; our loop runs them all and feeds every result back. We also
+print each tool call so you can *see* the chain.
 
 ## Run it
 ```
 ./gradlew -q --console=plain run
 ```
-Try: "How many sales were there between 2024-01-01 and 2024-01-31?" — it now
-runs the tool and answers "42" in a sentence.
+Try: "Why did sales drop last month compared to the month before?" — watch it
+call `count_sales` and `sales_by_category` several times, then explain that
+gadgets collapsed.
 
-## Workshop note (a great bug to show)
-A tempting mistake is `reply["tools_calls"]` (extra "s"). With dynamic JSON a
-wrong key is **not** a compile error — it returns `null` silently, so the loop
-"finishes" immediately and the tool is never called, while looking like it
-works. Correct key: `reply["tool_calls"]`.
+## Why the date matters
+Remove the system-message date and the model can't resolve "last month." We
+hand it `Today's date is <today>` so it maps words to real `YYYY-MM` values.
 
 ## Check question
-After we run `count_sales` and get `42`, why call the model a *second* time
-instead of just printing `42` ourselves?
+Our loop trusts the model's tool calls completely. Name one thing the model
+could send that would make the *current* code crash instead of recovering.
 
-> Answer: so the model can (a) decide whether more tool calls are needed and
-> (b) compose the final natural-language answer. The model owns both decisions.
+> Answer: e.g. omitting `end_date` — `args["end_date"]!!` throws a
+> NullPointerException. A wrong tool name is already handled by the `else`, but
+> bad arguments hit the `!!`. (Step 6 fixes this.)
