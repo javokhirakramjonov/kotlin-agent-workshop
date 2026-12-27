@@ -12,3 +12,6 @@ dependencies {
 kotlin { jvmToolchain(21) }
 
 application { mainClass = "MainKt" }
+
+// Let the running program read from the terminal (needed for the chat loop).
+tasks.named<JavaExec>("run") { standardInput = System.`in` }

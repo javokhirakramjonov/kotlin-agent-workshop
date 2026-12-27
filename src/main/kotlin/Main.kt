@@ -7,31 +7,45 @@ import kotlinx.serialization.json.*
 // One shared HTTP client for the whole program.
 val http: HttpClient = HttpClient.newHttpClient()
 
-fun main() {
-    // 1. Build the request body as JSON. Ollama's /api/chat wants a model,
-    //    a list of messages, and (so we get the whole answer at once) stream=false.
+// Send the WHOLE history to Ollama and return the assistant's reply text.
+// The model is stateless, so every call must carry the full conversation.
+fun chat(messages: List<JsonObject>): String {
     val body = buildJsonObject {
         put("model", "gpt-oss:20b")
         put("stream", false)
-        putJsonArray("messages") {
-            addJsonObject {
-                put("role", "user")
-                put("content", "In one sentence, what is an AI agent?")
-            }
-        }
+        put("messages", JsonArray(messages))
     }
-
-    // 2. POST it to Ollama and wait for the reply.
     val request = HttpRequest.newBuilder()
         .uri(URI.create("http://localhost:11434/api/chat"))
         .header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
         .build()
     val response = http.send(request, HttpResponse.BodyHandlers.ofString())
-
-    // 3. The reply is JSON. The model's text sits at message.content.
     val json = Json.parseToJsonElement(response.body()).jsonObject
-    val content = json["message"]!!.jsonObject["content"]!!.jsonPrimitive.content
+    return json["message"]!!.jsonObject["content"]!!.jsonPrimitive.content
+}
 
-    println(content)
+// Small helper to build a message object of a given role.
+fun message(role: String, content: String) = buildJsonObject {
+    put("role", role)
+    put("content", content)
+}
+
+fun main() {
+    // THIS list is the conversation's memory. It lives across turns.
+    val messages = mutableListOf<JsonObject>()
+
+    println("Chat with gpt-oss:20b. Type 'exit' to quit.")
+    while (true) {
+        print("\nyou> ")
+        val line = readLine() ?: break        // null = end of input (Ctrl-D)
+        if (line.trim() == "exit") break
+        if (line.isBlank()) continue
+
+        messages.add(message("user", line))        // 1. remember what the user said
+        val reply = chat(messages)                  // 2. send the WHOLE history
+        messages.add(message("assistant", reply))   // 3. remember the reply too
+
+        println("ai> $reply")
+    }
 }

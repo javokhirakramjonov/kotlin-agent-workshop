@@ -1,25 +1,24 @@
-# Step 1 — Send one message, print the answer
+# Step 2 — Terminal chat that keeps history
 
 ## The idea
-A chat call to a local LLM is just one HTTP POST of JSON to Ollama's
-`/api/chat`: a model name, a `messages` list, and `"stream": false` so we get
-the whole reply in one response. Ollama replies with JSON whose
-`message.content` holds the assistant's text. That single round-trip — build
-JSON, POST, read `message.content` — is the one primitive every later step is
-built on.
+The program now owns a `messages` list that survives across turns — that list
+*is* the conversation's memory. Each loop iteration appends the user's line,
+sends the **whole list**, then appends the reply so it's present next time.
+Because we re-send everything, the stateless model appears to "remember." (We
+also add one line to `build.gradle.kts` so the program can read the terminal.)
 
 ## Run it
 ```
-./gradlew -q run
+./gradlew -q --console=plain run
 ```
-(Needs Ollama running with `gpt-oss:20b` pulled.)
+Try: tell it your name, then in a *separate* line ask what your name is. It
+answers correctly only because Step 2 re-sent the history.
 
 ## Check question
-`messages` is a *list*, even though we only send one message, and the model
-keeps no memory between calls. Why is the API shaped as a list of messages
-rather than a single text field — and what does that imply we must do in Step 2
-to hold a real conversation?
+We re-send the *entire* history on every call, and the list only grows. What
+problem does this create as the conversation gets long, and what specific
+resource puts a hard ceiling on how much history we can send?
 
-> Answer: because *we* must re-send the growing conversation ourselves. The
-> model is stateless; the `messages` list is the memory. Step 2 keeps that list
-> and appends every user line and every reply.
+> Answer: the **context window** (measured in **tokens**) is the hard ceiling;
+> cost and latency also grow with every token. Real agents eventually trim or
+> summarize old history.
