@@ -3,6 +3,9 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.LocalDate
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.serialization.json.*
 
 // One shared HTTP client for the whole program.
@@ -13,15 +16,12 @@ val pretty = Json { prettyPrint = true }
 
 // ---- Fake data (our pretend database) ---------------------------------------
 
-// Total sales per month. Notice the drop from October to November.
 val monthlySales = mapOf(
     "2026-10" to 120,
     "2026-11" to 75,   // <-- the drop we want the agent to explain
     "2026-12" to 90,
 )
 
-// Sales broken down by product category per month. The totals match the
-// numbers above. The story: gadgets collapsed in November (40 -> 5).
 val categoryData = mapOf(
     "2026-10" to mapOf("widgets" to 80, "gadgets" to 40),
     "2026-11" to mapOf("widgets" to 70, "gadgets" to 5),
@@ -31,7 +31,7 @@ val categoryData = mapOf(
 // ---- Tool implementations ---------------------------------------------------
 
 fun countSales(startDate: String, endDate: String): Int {
-    val month = startDate.take(7)            // "2026-11-01" -> "2026-11"
+    val month = startDate.take(7)
     return monthlySales[month] ?: 0
 }
 
@@ -40,7 +40,17 @@ fun salesByCategory(month: String): String {
     return data.entries.joinToString(", ") { "${it.key}: ${it.value}" }
 }
 
-// Run a tool by name using the arguments the model gave us.
+// Two deliberately broken tools, so we have real failures to defend against.
+fun flakyTool(): String {
+    throw RuntimeException("database connection lost")   // a tool that fails
+}
+
+fun slowTool(): String {
+    Thread.sleep(60_000)                                 // a tool that hangs
+    return "done"
+}
+
+// Run a tool by name. May THROW (bad args, flaky_tool) or HANG (slow_tool).
 fun runTool(name: String, args: JsonObject): String {
     return when (name) {
         "count_sales" -> {
@@ -52,7 +62,34 @@ fun runTool(name: String, args: JsonObject): String {
             val month = args["month"]!!.jsonPrimitive.content
             salesByCategory(month)
         }
-        else -> "ERROR: unknown tool '$name'"  // handled properly in Step 6
+        "flaky_tool" -> flakyTool()
+        "slow_tool" -> slowTool()
+        else -> "ERROR: unknown tool '$name'"
+    }
+}
+
+// Safe tool execution: nothing escapes — no exception, no hang. Whatever goes
+// wrong, return a short "ERROR: ..." string that becomes the tool result the
+// model sees, so it can read the error and fix its next call.
+//
+// We run the tool on a worker thread and wait at most 5 seconds. That gives us
+// the timeout (for a hang) AND one place to catch any exception. An unknown
+// tool doesn't throw — runTool's `else` returns a string that passes through.
+fun safeTool(name: String, args: JsonObject): String {
+    val pool = Executors.newSingleThreadExecutor()
+    try {
+        val future = pool.submit<String> { runTool(name, args) }
+        return try {
+            future.get(5, TimeUnit.SECONDS)                 // success: the result
+        } catch (e: TimeoutException) {
+            future.cancel(true)                             // interrupt the hung tool
+            "ERROR: tool '$name' timed out after 5 seconds"
+        } catch (e: Exception) {
+            val cause = e.cause ?: e                         // get() wraps the real cause
+            "ERROR: tool '$name' failed: ${cause.message ?: cause}"
+        }
+    } finally {
+        pool.shutdownNow()                                  // never leak the thread
     }
 }
 
@@ -97,6 +134,29 @@ val tools: JsonArray = buildJsonArray {
             }
         }
     }
+    // Two tools that misbehave, for testing error handling.
+    addJsonObject {
+        put("type", "function")
+        putJsonObject("function") {
+            put("name", "flaky_tool")
+            put("description", "A tool that always fails. For testing only.")
+            putJsonObject("parameters") {
+                put("type", "object")
+                putJsonObject("properties") {}
+            }
+        }
+    }
+    addJsonObject {
+        put("type", "function")
+        putJsonObject("function") {
+            put("name", "slow_tool")
+            put("description", "A tool that takes a very long time. For testing only.")
+            putJsonObject("parameters") {
+                put("type", "object")
+                putJsonObject("properties") {}
+            }
+        }
+    }
 }
 
 // ---- Talking to the model ---------------------------------------------------
@@ -131,7 +191,6 @@ fun toolMessage(toolName: String, content: String) = buildJsonObject {
 fun main() {
     val messages = mutableListOf<JsonObject>()
 
-    // Give the model today's date so it can resolve words like "last month".
     val today = LocalDate.now()
     messages.add(message("system",
         "You are a sales analyst. Today's date is $today. " +
@@ -163,8 +222,8 @@ fun main() {
                     val fn = call.jsonObject["function"]!!.jsonObject
                     val name = fn["name"]!!.jsonPrimitive.content
                     val args = fn["arguments"]!!.jsonObject
-                    val result = runTool(name, args)
-                    println("  [tool] $name($args) -> $result")   // see the chain
+                    val result = safeTool(name, args)   // Step 6: never crashes
+                    println("  [tool] $name($args) -> $result")
                     messages.add(toolMessage(name, result))
                 }
             }
