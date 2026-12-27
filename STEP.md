@@ -1,24 +1,30 @@
-# Step 2 — Terminal chat that keeps history
+# Step 3 — One tool, and seeing what the model asks
 
 ## The idea
-The program now owns a `messages` list that survives across turns — that list
-*is* the conversation's memory. Each loop iteration appends the user's line,
-sends the **whole list**, then appends the reply so it's present next time.
-Because we re-send everything, the stateless model appears to "remember." (We
-also add one line to `build.gradle.kts` so the program can read the terminal.)
+We give the model a **tool schema** (name, description, parameters as JSON
+Schema) in a top-level `tools` array on every request. The model doesn't run
+anything — when it decides the tool is needed, it replies with no text and
+instead fills `message.tool_calls`, telling us *which* tool and *what*
+arguments. Step 3 just prints that raw so you can see the request; actually
+running it is Step 4.
 
 ## Run it
 ```
 ./gradlew -q --console=plain run
 ```
-Try: tell it your name, then in a *separate* line ask what your name is. It
-answers correctly only because Step 2 re-sent the history.
+Try: "How many sales were there between 2024-01-01 and 2024-01-31?" — and watch
+the raw `tool_calls` print.
+
+## Tool-calling format (from Ollama's docs, not guessed)
+- Request: `tools: [{ type:"function", function:{ name, description, parameters } }]`.
+- Response: `message.tool_calls: [{ function:{ name, arguments } }]`, where
+  `arguments` is a real JSON object.
+- Note: this Ollama build also adds `id`/`index` fields the docs omit — always
+  print the real output, don't trust the docs blindly.
 
 ## Check question
-We re-send the *entire* history on every call, and the list only grows. What
-problem does this create as the conversation gets long, and what specific
-resource puts a hard ceiling on how much history we can send?
+To actually run the tool, which two pieces must we read out of the `tool_calls`
+JSON — and once we have the result, what `role` do we use to send it back?
 
-> Answer: the **context window** (measured in **tokens**) is the hard ceiling;
-> cost and latency also grow with every token. Real agents eventually trim or
-> summarize old history.
+> Answer: `function.name` and `function.arguments`; send the result as a message
+> with `role: "tool"` (plus `content` and `tool_name`).
