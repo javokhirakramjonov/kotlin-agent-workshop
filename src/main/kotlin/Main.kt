@@ -12,9 +12,6 @@ val pretty = Json { prettyPrint = true }
 
 // ---- The one tool we expose to the model ------------------------------------
 
-// The SCHEMA we send to the model: what the tool is called, what it does, and
-// what arguments it takes. The model reads this to decide when and how to call
-// it. Shape follows Ollama's docs.
 val tools: JsonArray = buildJsonArray {
     addJsonObject {
         put("type", "function")
@@ -39,17 +36,26 @@ val tools: JsonArray = buildJsonArray {
     }
 }
 
-// The ACTUAL implementation, with fake data. (Not called yet in Step 3 — that's
-// Step 4. It's here so the tool is complete.)
 fun countSales(startDate: String, endDate: String): Int {
     // Pretend we queried a database. Fake, but deterministic.
     return 42
 }
 
+// Run a tool by name using the arguments the model gave us. Returns a string,
+// because that's what we send back to the model.
+fun runTool(name: String, args: JsonObject): String {
+    return when (name) {
+        "count_sales" -> {
+            val start = args["start_date"]!!.jsonPrimitive.content
+            val end = args["end_date"]!!.jsonPrimitive.content
+            countSales(start, end).toString()
+        }
+        else -> "ERROR: unknown tool '$name'"  // handled properly in Step 6
+    }
+}
+
 // ---- Talking to the model ---------------------------------------------------
 
-// Send the whole history plus our tool list. Return the reply MESSAGE object
-// (role, content, and possibly tool_calls) so the caller can inspect it.
 fun chat(messages: List<JsonObject>): JsonObject {
     val body = buildJsonObject {
         put("model", "gpt-oss:20b")
@@ -71,6 +77,13 @@ fun message(role: String, content: String) = buildJsonObject {
     put("content", content)
 }
 
+// A tool-result message. Ollama matches it to the call by tool_name.
+fun toolMessage(toolName: String, content: String) = buildJsonObject {
+    put("role", "tool")
+    put("tool_name", toolName)
+    put("content", content)
+}
+
 fun main() {
     val messages = mutableListOf<JsonObject>()
 
@@ -82,17 +95,35 @@ fun main() {
         if (line.isBlank()) continue
 
         messages.add(message("user", line))
-        val reply = chat(messages)
-        messages.add(reply)  // keep the assistant message in history as-is
 
-        val toolCalls = reply["tool_calls"]
-        if (toolCalls != null) {
-            // Step 3's whole point: SEE what the model asked for, raw.
-            println("ai wants to call a tool. Raw tool_calls JSON:")
-            println(pretty.encodeToString(JsonElement.serializer(), toolCalls))
-        } else {
-            val content = reply["content"]?.jsonPrimitive?.content ?: ""
-            println("ai> $content")
+        // The agent loop: keep calling the model, running any tools it asks
+        // for, until it answers with plain text. Cap at 10 rounds so a
+        // misbehaving model can't loop forever.
+        var cnt = 0
+        var finished = false
+        while (cnt < 10) {
+            cnt++
+            val reply = chat(messages)
+            messages.add(reply)                 // keep it in history
+            val calls = reply["tool_calls"]     // may be null
+            if (calls == null) {
+                println("ai> " + (reply["content"]?.jsonPrimitive?.content ?: ""))
+                finished = true                 // model answered normally -> done
+                break
+            } else {
+                for (call in calls.jsonArray) {
+                    val fn = call.jsonObject["function"]!!.jsonObject
+                    val name = fn["name"]!!.jsonPrimitive.content
+                    val args = fn["arguments"]!!.jsonObject
+                    val result = runTool(name, args)
+                    messages.add(toolMessage(name, result))
+                }
+                // loop again so the model can use the result
+            }
+        }
+
+        if (!finished) {
+            println("ai> (gave up after 10 tool rounds without a final answer)")
         }
     }
 }

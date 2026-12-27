@@ -1,30 +1,29 @@
-# Step 3 — One tool, and seeing what the model asks
+# Step 4 — The agent loop
 
 ## The idea
-We give the model a **tool schema** (name, description, parameters as JSON
-Schema) in a top-level `tools` array on every request. The model doesn't run
-anything — when it decides the tool is needed, it replies with no text and
-instead fills `message.tool_calls`, telling us *which* tool and *what*
-arguments. Step 3 just prints that raw so you can see the request; actually
-running it is Step 4.
+This loop turns "a model that can request tools" into an actual agent: call the
+model → if it asked for tools, run them and append each result as a `tool`
+message → call the model *again* with those results in history → repeat until it
+replies with plain text. We cap it at **10 rounds** so a confused model can't
+spin forever. The key idea: **the model is the planner** — we never decide when
+it's done, we just keep looping until it stops asking for tools.
 
 ## Run it
 ```
 ./gradlew -q --console=plain run
 ```
-Try: "How many sales were there between 2024-01-01 and 2024-01-31?" — and watch
-the raw `tool_calls` print.
+Try: "How many sales were there between 2024-01-01 and 2024-01-31?" — it now
+runs the tool and answers "42" in a sentence.
 
-## Tool-calling format (from Ollama's docs, not guessed)
-- Request: `tools: [{ type:"function", function:{ name, description, parameters } }]`.
-- Response: `message.tool_calls: [{ function:{ name, arguments } }]`, where
-  `arguments` is a real JSON object.
-- Note: this Ollama build also adds `id`/`index` fields the docs omit — always
-  print the real output, don't trust the docs blindly.
+## Workshop note (a great bug to show)
+A tempting mistake is `reply["tools_calls"]` (extra "s"). With dynamic JSON a
+wrong key is **not** a compile error — it returns `null` silently, so the loop
+"finishes" immediately and the tool is never called, while looking like it
+works. Correct key: `reply["tool_calls"]`.
 
 ## Check question
-To actually run the tool, which two pieces must we read out of the `tool_calls`
-JSON — and once we have the result, what `role` do we use to send it back?
+After we run `count_sales` and get `42`, why call the model a *second* time
+instead of just printing `42` ourselves?
 
-> Answer: `function.name` and `function.arguments`; send the result as a message
-> with `role: "tool"` (plus `content` and `tool_name`).
+> Answer: so the model can (a) decide whether more tool calls are needed and
+> (b) compose the final natural-language answer. The model owns both decisions.
